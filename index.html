@@ -210,13 +210,15 @@
         padding: 40px;
         color: var(--muted);
       }
-      .loading .spinner {
+      .spinner {
         width: 40px;
         height: 40px;
         border: 4px solid var(--border);
         border-top-color: var(--accent);
         border-radius: 50%;
         animation: spin 0.8s linear infinite;
+      }
+      .loading .spinner {
         margin: 0 auto 16px;
       }
       @keyframes spin {
@@ -382,9 +384,9 @@
         font-weight: 700;
       }
       .improvement-list li::before {
-        content: "";
+        content: "→";
         background: #fef3c7;
-        font-size: 10px;
+        color: #92400e;
       }
 
       /* Footer */
@@ -435,16 +437,18 @@
       <!-- Input Section -->
       <div class="input-grid">
         <div class="input-card">
-          <h3><span class="icon">📄</span> Your Resume</h3>
+          <h3 id="resumeLabel"><span class="icon" aria-hidden="true">📄</span> Your Resume</h3>
           <textarea
             id="resume"
+            aria-labelledby="resumeLabel"
             placeholder="Paste your full resume text here...&#10;&#10;Include:&#10;- Your name and contact&#10;- Work experience&#10;- Skills&#10;- Education&#10;- Projects"
           ></textarea>
         </div>
         <div class="input-card">
-          <h3><span class="icon"></span> Job Description</h3>
+          <h3 id="jobDescLabel"><span class="icon" aria-hidden="true">💼</span> Job Description</h3>
           <textarea
             id="jobDesc"
+            aria-labelledby="jobDescLabel"
             placeholder="Paste the job description here...&#10;&#10;Include:&#10;- Job title&#10;- Required skills&#10;- Responsibilities&#10;- Qualifications"
           ></textarea>
         </div>
@@ -462,7 +466,7 @@
       </div>
 
       <!-- Results Section -->
-      <div id="results" class="results"></div>
+      <div id="results" class="results" aria-live="polite"></div>
     </div>
 
     <footer>
@@ -481,42 +485,21 @@
       /* The Gemini API key lives on the server (api/analyze.js, set as the
    GEMINI_API_KEY environment variable in Vercel). It is never in this page. */
 
-      /* ═══════════════════════════════════════════════════
-   🧠 STEP 2: CUSTOMIZE YOUR SYSTEM PROMPT
-   This is the "brain" of your AI. Edit it to change
-   how the AI analyzes resumes.
-   
-   Try these variations:
-   - Option A: General career coach (default)
-   - Option B: Tech recruiter (focus on coding skills)
-   - Option C: Fresh grad advisor (focus on internships)
-   ═══════════════════════════════════════════════════ */
-      const SYSTEM_PROMPT = `You are an expert career coach and ATS (Applicant Tracking System) specialist with 10+ years of experience helping professionals land their dream jobs at top companies.
-
-Your task: Analyze the provided resume against the job description and provide detailed, actionable feedback.
-
-You MUST return your analysis as a valid JSON object with these exact fields:
-{
-  "ats_score": <number 0-100, where 100 is perfect match>,
-  "summary": "<2-3 sentence overall assessment, specific and data-backed>",
-  "strengths": ["<strength 1>", "<strength 2>", "<strength 3>", "<strength 4>"],
-  "missing_keywords": ["<keyword 1>", "<keyword 2>", "<keyword 3>", "<keyword 4>", "<keyword 5>"],
-  "improvements": ["<specific actionable improvement 1>", "<specific actionable improvement 2>", "<specific actionable improvement 3>"]
-}
-
-Rules:
-- Be SPECIFIC and DATA-BACKED. Use numbers where possible (e.g., "3 years experience" not "good experience")
-- Focus on ACTIONABLE advice, not generic feedback
-- missing_keywords must be actual keywords from the job description that are NOT in the resume
-- strengths must highlight what the resume does WELL
-- improvements must be specific changes the candidate can make
-- Keep each item concise (1-2 sentences max)
-- If information is missing, note it as a gap
-- Do NOT include any text outside the JSON object`;
+      /* 🧠 To change how the AI analyzes resumes, edit SYSTEM_PROMPT in
+   api/analyze.js. */
 
       /* ═══════════════════════════════════════════════════
    ⚙️ CORE LOGIC — Do not edit unless you know JS
    ═══════════════════════════════════════════════════ */
+
+      // Keep this in step with MAX_CHARS in api/analyze.js.
+      const MAX_CHARS = 20000;
+
+      // Text from the AI or an error is not trusted HTML, so escape it before showing it.
+      function escapeHtml(value) {
+        const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+        return String(value).replace(/[&<>"']/g, (char) => entities[char]);
+      }
 
       async function analyzeResume() {
         const resume = document.getElementById("resume").value.trim();
@@ -549,6 +532,18 @@ Rules:
           return;
         }
 
+        if (resume.length > MAX_CHARS || jobDesc.length > MAX_CHARS) {
+          resultsDiv.innerHTML = `
+      <div class="error-box">
+        <span style="font-size: 20px;">⚠️</span>
+        <div>
+          <strong>Content too long</strong><br>
+          <span style="font-size: 13px;">Please keep the resume and the job description under ${MAX_CHARS.toLocaleString("en-US")} characters each.</span>
+        </div>
+      </div>`;
+          return;
+        }
+
         // Show loading
         analyzeBtn.disabled = true;
         analyzeBtn.innerHTML =
@@ -567,40 +562,28 @@ Rules:
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ resume, jobDesc }),
+            signal: AbortSignal.timeout(65000), // The server gives up after 60 seconds.
           });
           const data = await response.json().catch(() => ({}));
           if (!response.ok) {
             throw new Error(data.error || `Server error: ${response.status}`);
           }
 
-          const aiResponse = data.text;
-          if (!aiResponse) throw new Error("Empty response from AI");
+          if (!data.analysis) throw new Error("The server sent an empty analysis.");
 
-          // Extract JSON (AI might wrap in markdown)
-          const jsonMatch = aiResponse.match(/\{[\s\S]*\}/);
-          if (!jsonMatch) throw new Error("AI did not return valid JSON");
-
-          const analysis = JSON.parse(jsonMatch[0]);
-
-          // Validate structure
-          if (
-            !analysis.ats_score ||
-            !analysis.strengths ||
-            !analysis.improvements
-          ) {
-            throw new Error("AI response missing required fields");
-          }
-
-          displayResults(analysis);
+          displayResults(data.analysis);
         } catch (error) {
+          let message = error.message;
+          if (error.name === "TimeoutError") message = "The analysis took too long.";
+          if (error.name === "TypeError") message = "Could not reach the server.";
           resultsDiv.innerHTML = `
       <div class="error-box">
         <span style="font-size: 20px;">❌</span>
         <div>
           <strong>Analysis Failed</strong><br>
-          <span style="font-size: 13px;">${error.message}<br><br>
+          <span style="font-size: 13px;">${escapeHtml(message)}<br><br>
           Common fixes:<br>
-          • Check your API key is correct<br>
+          • Check your internet connection<br>
           • Wait 1 minute and try again (rate limit)<br>
           • Make sure resume + job description are detailed</span>
         </div>
@@ -613,15 +596,16 @@ Rules:
 
       function displayResults(analysis) {
         const resultsDiv = document.getElementById("results");
-        const score = Math.min(100, Math.max(0, analysis.ats_score));
+        const score = analysis.ats_score; // The server guarantees a whole number from 0 to 100.
         const scoreDeg = (score / 100) * 360;
 
+        // These bands match SCORING in api/analyze.js.
         let scoreColor = "var(--danger)";
         let scoreMessage = "Low match — major revisions needed";
-        if (score >= 80) {
+        if (score >= 85) {
           scoreColor = "var(--success)";
           scoreMessage = "Excellent match! Your resume is well-optimized.";
-        } else if (score >= 60) {
+        } else if (score >= 65) {
           scoreColor = "var(--warning)";
           scoreMessage = "Good match — some improvements can help.";
         } else if (score >= 40) {
@@ -642,14 +626,14 @@ Rules:
     <!-- Summary -->
     <div class="result-card">
       <h4>📝 AI Summary</h4>
-      <p style="font-size: 15px; line-height: 1.6; color: var(--text);">${analysis.summary || "No summary provided."}</p>
+      <p style="font-size: 15px; line-height: 1.6; color: var(--text);">${escapeHtml(analysis.summary || "No summary provided.")}</p>
     </div>
 
     <!-- Strengths -->
     <div class="result-card">
       <h4>✅ What Your Resume Does Well</h4>
       <ul class="insight-list">
-        ${(analysis.strengths || []).map((s) => `<li>${s}</li>`).join("")}
+        ${analysis.strengths.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}
       </ul>
     </div>
 
@@ -658,7 +642,7 @@ Rules:
       <h4> Missing Keywords (Add These!)</h4>
       <p style="font-size: 13px; color: var(--muted); margin-bottom: 12px;">These keywords from the job description are missing in your resume. Add them naturally to improve your ATS score.</p>
       <div class="keyword-list">
-        ${(analysis.missing_keywords || []).map((k) => `<span class="keyword">${k}</span>`).join("")}
+        ${analysis.missing_keywords.map((k) => `<span class="keyword">${escapeHtml(k)}</span>`).join("") || "None found."}
       </div>
     </div>
 
@@ -666,7 +650,7 @@ Rules:
     <div class="result-card">
       <h4>💡 Recommended Improvements</h4>
       <ul class="insight-list improvement-list">
-        ${(analysis.improvements || []).map((i) => `<li>${i}</li>`).join("")}
+        ${analysis.improvements.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}
       </ul>
     </div>
 
