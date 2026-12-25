@@ -28,9 +28,9 @@ RULES:
 // Tried in order. All tokens the model spends thinking count toward maxOutputTokens,
 // so each model uses its lowest thinking level.
 const MODELS = [
-  { id: "gemini-3.1-flash-lite", thinkingLevel: "minimal" },
-  { id: "gemini-3.5-flash-lite", thinkingLevel: "minimal" },
-  { id: "gemini-3.8-flash", thinkingLevel: "low" },
+  { id: "gemini-3.1-flash-lite", thinkingLevel: "MINIMAL" },
+  { id: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
+  { id: "gemini-3.8-flash", thinkingLevel: "LOW" },
 ];
 
 const RESPONSE_SCHEMA = {
